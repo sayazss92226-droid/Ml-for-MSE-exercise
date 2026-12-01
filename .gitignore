@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project specific (AI + MSE workbench) ---
+/data/
+/outputs/
+.idea/
+*.ckpt
+*.pt
+*.pth
+*.h5
+

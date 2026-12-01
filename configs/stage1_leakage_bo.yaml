@@ -1,0 +1,52 @@
+seed: 42
+device: "auto"  # Global default ("auto", "cuda", or "cpu") for Stage 2/3 GNN & MLIP
+output_dir: "outputs/stage1/"
+
+data:
+  # Supported sources: "matminer" (zero API key), "mp_api" (needs MP_API_KEY), "synthetic" (offline smoke/test)
+  source: "matminer"
+  # Alternative matminer datasets with strong chemsys clustering: "matbench_steels", "matbench_log_kvrh"
+  # (Note: "matbench_perovskites" is ~1 formula per chemsys, so chemsys GroupKFold behaves like random KFold there.)
+  dataset_name: "expt_formation_enthalpy"
+  #dataset_name: "matbench_steels"
+  target_col: "e_form expt"
+  #target_col: "yield strength"
+  max_samples: null  # ~1276 rows (~599 unique chemsys) runs fast end-to-end; set integer to subsample
+  deduplicate_polymorphs: true
+  cache_path: "data/raw/{dataset_name}.pkl"
+
+  # Only used when source == "mp_api"
+  mp_api:
+    elements_include: ["O"]
+    num_elements: [2, 3]
+    max_e_hull: 0.1
+    target_field: "formation_energy_per_atom"
+
+features:
+  preset: "magpie"
+  n_jobs: 1  # Keep 1 in WSL2 to avoid multiprocessing stalls
+  drop_zero_variance: true
+
+leakage_exp:
+  n_splits: 5
+  group_col: "chemsys"
+  compute_shap: true
+  shap_max_samples: 300
+  xgb_params:
+    n_estimators: 300
+    learning_rate: 0.05
+    max_depth: 6
+    subsample: 0.8
+    colsample_bytree: 0.8
+    n_jobs: 4
+
+bo_exp:
+  device: "cpu"  # Exact GP L-BFGS-B on <100 observed points is ~10x faster on CPU (avoids CUDA sync overhead)
+  objective: "minimize"  # "minimize" (e.g. formation enthalpy) or "maximize"
+  n_init: 15
+  n_iters: 25
+  n_trials: 2
+  pca_dim: 12
+  acquisitions: ["greedy","log_ei", "ucb"]
+  ucb_beta: 2.0
+  top_k: 10
