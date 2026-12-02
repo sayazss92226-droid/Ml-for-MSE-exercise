@@ -85,5 +85,72 @@ python scripts/run_bo_benchmark.py --config configs/stage1_leakage_bo.yaml
 1. 特征选择 泄露风险 在离散度极高，噪声极大的情况下，随机切分导致预测精度严重高估 
 2. 折内隔离vs化学隔离 
 3. BO-GP相关，ucb参数过大，倾向于寻找离群点，迭代无法逼近最值，参数过小，困于局部最优，类似贪心算法。在近乎单调的情况下，有时贪心可以最快得到极值
-4. pca-dim，维度过小，掺混严重，维度过大，高维过拟合，触发步长停止截断
-5. 传统材料信息学，通常用于工业小体系的优化与预测
+4. 钢合金屈服强度上 UCB > Greedy > LogEI >> Random 
+5. pca-dim，维度过小，掺混严重，维度过大，高维过拟合，触发步长停止截断 
+6. 传统材料信息学，通常用于工业小体系的优化与预测
+
+---
+
+## Stage 2：手写 PyTorch 训练闭环 + PyG 三维周期性晶体图神经网络
+
+在 **Stage 1** 相同防数据泄露原则（`GroupKFold(chemsys)` + 折内严格隔离标准化）基础上，新增完整的三维晶体结构深度学习模块：
+
+### 新增模块结构
+
+```text
+├── configs/
+│   └── stage2_crystal_gnn.yaml          # matbench_log_kvrh、构图、MLP 与 CGCNN 超参
+├── src/mse_ml/
+│   ├── graphs/
+│   │   ├── crystal_graph.py             # PBC 周期性多图构建 + 高斯 RBF 边特征 + 壳层安全截断
+│   │   └── dataset.py                   # PyG InMemoryDataset 缓存封装
+│   ├── models/
+│   │   ├── mlp.py                       # 表格特征残差 MLP（LayerNorm + Dropout）
+│   │   └── cgcnn.py                     # 手写 PyG MessagePassing 门控图卷积 + global_mean_pool
+│   └── training/
+│       ├── trainer.py                   # 纯手写 PyTorch 训练闭环（早停、Grad Clip、ReduceLROnPlateau、Checkpoint、TensorBoard）
+│       └── stage2_benchmark.py          # 同划分对比 Mean / XGBoost / PyTorch MLP / 3D CGCNN
+├── scripts/
+│   └── run_stage2_crystal_gnn.py        # Stage 2 一键运行入口（亦可通过 `mse-stage2` 启动）
+└── tests/
+    └── test_stage2_gnn.py               # 超胞 / 平移 / 37° 旋转 / 置换不变性与手写训练闭环测试
+```
+
+### 运行命令
+
+```bash
+conda activate compmat-ml
+cd ~/Ml-for-MSE-exercise
+
+# 1. 运行全套离线单元测试（含 Stage 1 + Stage 2 不变性测试）
+pytest -v
+
+# 2. 快速离线冒烟测试（合成 3D 晶体结构）
+python scripts/run_stage2_crystal_gnn.py --source synthetic --max-samples 60 --epochs 8 --n-splits 3
+
+# 3. 完整运行 matbench_log_kvrh（10,987 晶体，RTX 5080 GPU）
+python scripts/run_stage2_crystal_gnn.py --config configs/stage2_crystal_gnn.yaml
+
+# 4. 查看 TensorBoard 训练与早停曲线
+tensorboard --logdir outputs/stage2/tb_logs
+```
+
+### `matbench_log_kvrh` 5 折 `GroupKFold(chemsys)` 基准对比（RTX 5080 Laptop GPU）
+
+- 数据规模：`10,987` 个 3D 晶体结构，覆盖 `7,300` 个独立化学体系（`chemsys`）；所有模型使用**完全相同的 5 折化学体系分组划分**。
+
+| 模型 | 输入表征 | OOF MAE | OOF RMSE | OOF $R^2$ | Fold MAE Std | 参数量 | 耗时 (s) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Mean Baseline** | 折内均值基线 | 0.2897 | 0.3693 | -0.0001 | 0.0056 | - | 0.00 |
+| **PyTorch MLP (Magpie)** | 仅成分 Magpie 描述符 | 0.0907 | 0.1590 | 0.8146 | 0.0057 | 464,385 | 81.76 |
+| **XGBoost (Magpie)** | 仅成分 Magpie 描述符 | 0.0868 | 0.1481 | 0.8393 | 0.0049 | - | 5.48 |
+| **Crystal GNN (3D CGCNN)** | **3D 周期性晶体多图** | **0.0711** | **0.1274** | **0.8811** | **0.0035** | 281,217 | 508.90 |
+
+> **关键发现**：体模量 $\log_{10}(K_{\text{VRH}})$ 强依赖三维键长、配位环境与原子堆积密度；仅靠化学式统计特征的 `XGBoost` 与 `PyTorch MLP` 无法区分同分异构/多晶型及局部键合几何差异，而端到端 **3D CGCNN** 在严格防泄露外推下将 OOF MAE 从 `0.0868` 降至 **`0.0711`**（相对降幅 **18.1%**）。
+
+
+### 学习笔记：CGCNN流程
+1. 构建图与用GP基处理键长信息：拉取晶体，清洗数据，邻接半径K以内，层层递进，排除各种极端情况，在边界保留容差应对旋转浮点数溢出，将拉取的二维链表改写成稀疏图，在键上构建等距径向基并施加平滑包络以适应成键强度的真实情况。同时将原子性质构建为向量。
+2. 构建神经网络核心：将范围内的边投影至[E,64]的矩阵，原子投影至[A,128]的矩阵，并构建[E,320]的nij，同时构建[320,256]的权重矩阵，归一化向量与b向量。并进项前向传播，获得A的原始值+传播值作为新A。
+3. 构建单轮次三次前向的外壳：在每次传播前使用SiLU激活函数进行平滑，完成后进行池化与计算平均
+4. 构建学习骨架：构建从拉入显存，处理每一个epoch的不同batch，反向传播更新W，计算loss，MAE，RMSE等指标，对于学习率进行修正，保存checkpoint并进行早停/回滚的过程。

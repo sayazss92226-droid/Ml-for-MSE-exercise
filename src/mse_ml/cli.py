@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import pickle
 from pathlib import Path
 from typing import Any
+
+import torch
 
 from mse_ml.bo import run_bo_benchmark
 from mse_ml.config import load_config, resolve_device, resolve_project_path, set_global_seed
 from mse_ml.data import load_dataset_from_config
 from mse_ml.features import featurize_compositions
-from mse_ml.utils import plot_bo_convergence, plot_leakage_comparison, plot_shap_summary
+from mse_ml.graphs import CrystalGraphDataset
+from mse_ml.training import run_stage2_benchmark
+from mse_ml.utils import (
+    plot_bo_convergence,
+    plot_leakage_comparison,
+    plot_shap_summary,
+    plot_stage2_comparison,
+    plot_stage2_training_curves,
+)
 from mse_ml.validation import run_leakage_experiment
 
 
@@ -135,15 +146,134 @@ def run_bo_from_args(
     return summary
 
 
+def run_stage2_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = load_config(args.config)
+    if args.max_samples is not None:
+        cfg["data"]["max_samples"] = args.max_samples
+    if args.output_dir is not None:
+        cfg["output_dir"] = args.output_dir
+    if getattr(args, "epochs", None) is not None:
+        cfg["gnn"]["epochs"] = args.epochs
+        cfg["mlp"]["epochs"] = min(int(cfg["mlp"].get("epochs", 80)), int(args.epochs))
+    if getattr(args, "n_splits", None) is not None:
+        cfg["cv"]["n_splits"] = args.n_splits
+    if getattr(args, "skip_mlp", False):
+        cfg["mlp"]["enabled"] = False
+
+    seed = int(cfg.get("seed", 42))
+    set_global_seed(seed)
+    device = resolve_device(cfg.get("device", "auto"))
+    out_dir = resolve_project_path(cfg["output_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    source_override = args.source
+    if source_override == "synthetic":
+        source_override = "synthetic_crystal"
+
+    df = load_dataset_from_config(cfg, source_override=source_override)
+    if "structure" not in df.columns or df["structure"].isna().any():
+        raise ValueError("Stage 2 requires valid 3D pymatgen Structures in df['structure'].")
+
+    eff_source = source_override or cfg["data"]["source"]
+    dataset_tag = cfg["data"]["dataset_name"] if eff_source == "matminer" else eff_source
+    graph_cfg = cfg["graph"]
+    processed_root = resolve_project_path(graph_cfg.get("processed_dir", "data/processed"))
+    processed_root.mkdir(parents=True, exist_ok=True)
+
+    feat_cfg = cfg["features"]
+    sample_tag = f"{dataset_tag}_n{len(df)}_s{seed}"
+    magpie_cache = processed_root / f"{sample_tag}_magpie.pkl"
+    if magpie_cache.exists():
+        print(f"[Features] Loading cached Magpie features from {magpie_cache}", flush=True)
+        with magpie_cache.open("rb") as f:
+            X_df, valid_mask = pickle.load(f)
+    else:
+        X_df, valid_mask = featurize_compositions(
+            df,
+            preset=feat_cfg.get("preset", "magpie"),
+            n_jobs=int(feat_cfg.get("n_jobs", 1)),
+            drop_zero_variance=bool(feat_cfg.get("drop_zero_variance", True)),
+        )
+        with magpie_cache.open("wb") as f:
+            pickle.dump((X_df, valid_mask), f)
+        print(f"[Features] Cached Magpie features to {magpie_cache}", flush=True)
+
+    df = df.loc[valid_mask].reset_index(drop=True)
+    print(f"[Features] Aligned samples={len(df)}, Magpie shape={X_df.shape}, unique chemsys={df['chemsys'].nunique()}", flush=True)
+
+    graph_dataset = CrystalGraphDataset(
+        root=processed_root,
+        structures=df["structure"].tolist(),
+        targets=df["target"].tolist(),
+        chemsys_list=df["chemsys"].tolist(),
+        reduced_formulas=df["reduced_formula"].tolist(),
+        cache_name=sample_tag,
+        cutoff=float(graph_cfg.get("cutoff", 5.0)),
+        max_neighbors=graph_cfg.get("max_neighbors", 12),
+        num_rbf=int(graph_cfg.get("num_rbf", 40)),
+        rbf_sigma=graph_cfg.get("rbf_sigma"),
+        use_cutoff_envelope=bool(graph_cfg.get("use_cutoff_envelope", True)),
+        shell_tol=float(graph_cfg.get("shell_tol", 1e-4)),
+    )
+
+    gpu_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
+    print(f"[Stage 2] Device: {device} ({gpu_name}) | Dataset: {dataset_tag} ({len(graph_dataset)} graphs)", flush=True)
+
+    cv_cfg = cfg["cv"]
+    report = run_stage2_benchmark(
+        df=df,
+        X_df=X_df,
+        graph_dataset=graph_dataset,
+        output_dir=out_dir,
+        device=device,
+        n_splits=int(cv_cfg.get("n_splits", 5)),
+        group_col=cv_cfg.get("group_col", "chemsys"),
+        xgb_params=cfg.get("xgb_params"),
+        mlp_cfg=cfg.get("mlp"),
+        gnn_cfg=cfg.get("gnn"),
+        run_mlp=bool(cfg.get("mlp", {}).get("enabled", True)),
+        seed=seed,
+    )
+
+    print("\n=== Stage 2 GroupKFold(chemsys) Benchmark Summary ===", flush=True)
+    print(report.summary_table().to_string(index=False), flush=True)
+
+    plot_stage2_comparison(report, out_dir / "benchmark_comparison.png")
+    plot_stage2_training_curves(report, out_dir / "training_curves.png")
+
+    metrics = report.to_metrics_dict()
+    metrics["dataset"] = dataset_tag
+    metrics["target_col"] = cfg["data"].get("target_col")
+    metrics["gpu_name"] = gpu_name
+    with (out_dir / "benchmark_metrics.json").open("w", encoding="utf-8") as f:
+        json.dump(metrics, f, indent=2)
+
+    print(f"[Done] Stage 2 artifacts saved to: {out_dir}", flush=True)
+    print(f"[Tip] Launch TensorBoard: tensorboard --logdir {out_dir / 'tb_logs'}", flush=True)
+    return metrics
+
+
 def _build_parser(include_bo_flags: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/stage1_leakage_bo.yaml", help="Path to YAML config.")
-    parser.add_argument("--source", choices=["matminer", "mp_api", "synthetic"], default=None)
+    parser.add_argument("--source", choices=["matminer", "mp_api", "synthetic", "synthetic_crystal"], default=None)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--output-dir", default=None)
     if include_bo_flags:
         parser.add_argument("--n-iters", type=int, default=None)
         parser.add_argument("--n-trials", type=int, default=None)
+    return parser
+
+
+def _build_stage2_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage2_crystal_gnn.yaml", help="Path to Stage 2 YAML config.")
+    parser.add_argument("--source", choices=["matminer", "mp_api", "synthetic", "synthetic_crystal"], default=None)
+    parser.add_argument("--max-samples", type=int, default=None)
+    parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--n-splits", type=int, default=None)
+    parser.add_argument("--skip-mlp", action="store_true")
     return parser
 
 
@@ -161,3 +291,8 @@ def stage1_entry() -> None:
     args = _build_parser(include_bo_flags=True).parse_args()
     _, preloaded = run_leakage_from_args(args)
     run_bo_from_args(args, preloaded=preloaded)
+
+
+def stage2_entry() -> None:
+    args = _build_stage2_parser().parse_args()
+    run_stage2_from_args(args)

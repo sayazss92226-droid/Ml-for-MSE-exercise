@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mse-ml"
-version = "0.1.0"
-description = "Anti-data-leakage verification and BoTorch Bayesian optimization workbench for AI + MSE."
+version = "0.2.0"
+description = "Anti-data-leakage verification, BoTorch BO, and 3D periodic crystal GNN workbench for AI + MSE."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -18,6 +18,8 @@ dependencies = [
     "xgboost",
     "shap",
     "torch",
+    "torch-geometric",
+    "tensorboard",
     "botorch",
     "gpytorch",
     "pymatgen",
@@ -32,6 +34,7 @@ dev = ["pytest"]
 mse-leakage = "mse_ml.cli:leakage_entry"
 mse-bo = "mse_ml.cli:bo_entry"
 mse-stage1 = "mse_ml.cli:stage1_entry"
+mse-stage2 = "mse_ml.cli:stage2_entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

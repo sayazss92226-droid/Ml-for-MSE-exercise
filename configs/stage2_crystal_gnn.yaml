@@ -1,0 +1,76 @@
+seed: 42
+device: "auto"  # Resolves to RTX 5080 ("cuda") when available, else "cpu"
+output_dir: "outputs/stage2/"
+
+data:
+  source: "matminer"
+  dataset_name: "matbench_log_kvrh"
+  target_col: "log10(K_VRH)"
+  deduplicate_polymorphs: false  # Polymorphs have distinct 3D crystal packing & bulk modulus
+  max_samples: null              # Full dataset (~10,987 structures); set integer for fast debug
+  cache_path: "data/raw/{dataset_name}.pkl"
+
+features:
+  preset: "magpie"
+  n_jobs: 1                      # Keep 1 in WSL2 to avoid multiprocessing stalls
+  drop_zero_variance: true
+
+graph:
+  cutoff: 5.0
+  max_neighbors: 12
+  num_rbf: 40
+  rbf_sigma: null                # Defaults to RBF center spacing
+  use_cutoff_envelope: true
+  shell_tol: 1.0e-4
+  processed_dir: "data/processed"
+
+cv:
+  n_splits: 5
+  group_col: "chemsys"
+
+xgb_params:
+  n_estimators: 300
+  learning_rate: 0.05
+  max_depth: 6
+  subsample: 0.8
+  colsample_bytree: 0.8
+  n_jobs: 4
+
+mlp:
+  enabled: true
+  hidden_dim: 256
+  n_blocks: 3
+  dropout: 0.15
+  epochs: 80
+  batch_size: 128
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  patience: 15
+  min_delta: 1.0e-4
+  lr_factor: 0.5
+  lr_patience: 5
+  min_lr: 1.0e-5
+  grad_clip_norm: 2.0
+  loss_fn: "huber"
+  num_workers: 0
+  log_every: 20
+
+gnn:
+  hidden_dim: 128
+  edge_dim: 64
+  n_conv: 3
+  dropout: 0.1
+  use_z_embedding: true
+  epochs: 120
+  batch_size: 64
+  lr: 1.0e-3
+  weight_decay: 1.0e-5
+  patience: 20
+  min_delta: 1.0e-4
+  lr_factor: 0.5
+  lr_patience: 6
+  min_lr: 1.0e-5
+  grad_clip_norm: 2.0
+  loss_fn: "huber"
+  num_workers: 0
+  log_every: 20

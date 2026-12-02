@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from pymatgen.core import Composition
+from pymatgen.core import Composition, Lattice, Structure
 
 from mse_ml.config import resolve_project_path
 
@@ -86,6 +86,7 @@ def load_matminer_dataset(
         cached = pd.read_pickle(cache_path)
         if max_samples is not None and len(cached) > max_samples:
             cached = cached.sample(n=max_samples, random_state=seed).reset_index(drop=True)
+            print(f"[Data] Subsampled deterministically (seed={seed}): {len(cached)} rows", flush=True)
         return cached
 
     from matminer.datasets import load_dataset
@@ -105,12 +106,14 @@ def load_matminer_dataset(
         target_col = non_input_cols[-1]
         print(f"[Data] Inferred target_col='{target_col}'", flush=True)
 
+    # Standardize and cache the full dataset before applying max_samples
+    # so a small smoke run never truncates the reusable pickle cache.
     df = _standardize_dataframe(
         raw,
         struct_or_comp_col=struct_col,
         target_col=target_col,
         deduplicate_polymorphs=deduplicate_polymorphs,
-        max_samples=max_samples,
+        max_samples=None,
         seed=seed,
     )
 
@@ -119,6 +122,10 @@ def load_matminer_dataset(
         out.parent.mkdir(parents=True, exist_ok=True)
         df.to_pickle(out)
         print(f"[Data] Cached standardized dataset to {out}", flush=True)
+
+    if max_samples is not None and len(df) > max_samples:
+        df = df.sample(n=max_samples, random_state=seed).reset_index(drop=True)
+        print(f"[Data] Subsampled deterministically (seed={seed}): {len(df)} rows", flush=True)
 
     return df
 
@@ -178,6 +185,7 @@ def load_mp_api_dataset(
         out = Path(cache_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         df.to_pickle(out)
+
     return df
 
 
@@ -240,6 +248,107 @@ def generate_synthetic_materials_dataset(n_samples: int = 240, seed: int = 42) -
     return pd.DataFrame(records)
 
 
+def generate_synthetic_crystal_dataset(n_samples: int = 80, seed: int = 42) -> pd.DataFrame:
+    """Build an offline synthetic 3D crystal Structure dataset with chemsys grouping.
+
+    Generates rocksalt, CsCl, zincblende, and cubic perovskite pymatgen Structures across
+    distinct chemical systems with lattice-parameter and packing variations, assigning a
+    smooth structure-dependent bulk-modulus-like target (log10 proxy) so 3D GNNs and
+    compositional baselines can be verified offline without network access.
+    """
+    rng = np.random.default_rng(seed)
+    cations = ["Li", "Na", "Mg", "Ca", "Al", "Ti", "Fe", "Zn", "Zr"]
+    anions = ["O", "S", "N", "F", "Cl"]
+    b_sites = ["Ti", "Zr", "Fe", "Al", "Nb"]
+
+    prototypes = ["rocksalt", "cscl", "zincblende", "perovskite"]
+    records: list[dict[str, Any]] = []
+
+    binary_pairs = [(c, a) for c in cations for a in anions]
+    ternary_triples = [(c, b, a) for c in cations[:5] for b in b_sites for a in anions[:3] if c != b]
+    rng.shuffle(binary_pairs)
+    rng.shuffle(ternary_triples)
+
+    for idx in range(n_samples):
+        proto = prototypes[idx % len(prototypes)]
+        strain = float(rng.uniform(0.92, 1.12))
+        if proto == "perovskite":
+            a_el, b_el, x_el = ternary_triples[(idx // len(prototypes)) % len(ternary_triples)]
+            a_lat = float(rng.uniform(3.75, 4.35)) * strain
+            struct = Structure(
+                Lattice.cubic(a_lat),
+                [a_el, b_el, x_el, x_el, x_el],
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.5, 0.5, 0.5],
+                    [0.5, 0.5, 0.0],
+                    [0.5, 0.0, 0.5],
+                    [0.0, 0.5, 0.5],
+                ],
+            )
+        elif proto == "rocksalt":
+            c_el, a_el = binary_pairs[(idx // len(prototypes)) % len(binary_pairs)]
+            a_lat = float(rng.uniform(4.1, 5.4)) * strain
+            struct = Structure(
+                Lattice.cubic(a_lat),
+                [c_el, c_el, c_el, c_el, a_el, a_el, a_el, a_el],
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.5, 0.5],
+                    [0.5, 0.0, 0.5],
+                    [0.5, 0.5, 0.0],
+                    [0.5, 0.5, 0.5],
+                    [0.5, 0.0, 0.0],
+                    [0.0, 0.5, 0.0],
+                    [0.0, 0.0, 0.5],
+                ],
+            )
+        elif proto == "cscl":
+            c_el, a_el = binary_pairs[(idx // len(prototypes)) % len(binary_pairs)]
+            a_lat = float(rng.uniform(2.8, 3.8)) * strain
+            struct = Structure(
+                Lattice.cubic(a_lat),
+                [c_el, a_el],
+                [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+            )
+        else:  # zincblende
+            c_el, a_el = binary_pairs[(idx // len(prototypes)) % len(binary_pairs)]
+            a_lat = float(rng.uniform(4.3, 5.8)) * strain
+            struct = Structure(
+                Lattice.cubic(a_lat),
+                [c_el, a_el, c_el, a_el],
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.25, 0.25, 0.25],
+                    [0.0, 0.5, 0.5],
+                    [0.25, 0.75, 0.75],
+                ],
+            )
+
+        # Physically motivated bulk modulus log10 proxy: stiffer when volume/atom & bond length are smaller
+        vol_per_atom = struct.volume / len(struct)
+        mean_x = float(np.mean([float(sp.X or 1.8) for sp in struct.species]))
+        target = float(
+            2.95
+            - 0.045 * vol_per_atom
+            + 0.18 * (mean_x - 2.0)
+            + float(rng.normal(0.0, 0.03))
+        )
+        comp = struct.composition
+        records.append(
+            {
+                "formula": comp.formula,
+                "composition": comp,
+                "reduced_formula": comp.reduced_formula,
+                "chemsys": comp.chemical_system,
+                "target": target,
+                "structure": struct,
+            }
+        )
+
+    return pd.DataFrame(records)
+
+
 def load_dataset_from_config(cfg: dict[str, Any], source_override: str | None = None) -> pd.DataFrame:
     """Dispatch dataset loading based on YAML config and optional CLI override."""
     data_cfg = cfg["data"]
@@ -256,6 +365,9 @@ def load_dataset_from_config(cfg: dict[str, Any], source_override: str | None = 
     if source == "synthetic":
         n = int(max_samples) if max_samples is not None else 240
         return generate_synthetic_materials_dataset(n_samples=n, seed=seed)
+    if source == "synthetic_crystal":
+        n = int(max_samples) if max_samples is not None else 80
+        return generate_synthetic_crystal_dataset(n_samples=n, seed=seed)
     if source == "matminer":
         return load_matminer_dataset(
             dataset_name=data_cfg["dataset_name"],
