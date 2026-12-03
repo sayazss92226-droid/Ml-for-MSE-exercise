@@ -8,6 +8,7 @@ import pickle
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import torch
 
 from mse_ml.bo import run_bo_benchmark
@@ -15,6 +16,13 @@ from mse_ml.config import load_config, resolve_device, resolve_project_path, set
 from mse_ml.data import load_dataset_from_config
 from mse_ml.features import featurize_compositions
 from mse_ml.graphs import CrystalGraphDataset
+from mse_ml.sim import (
+    analyze_stage3_md,
+    build_stage3_structures,
+    run_stage3_finetune,
+    run_stage3_md,
+    run_stage3_relaxation,
+)
 from mse_ml.training import run_stage2_benchmark
 from mse_ml.utils import (
     plot_bo_convergence,
@@ -253,6 +261,175 @@ def run_stage2_from_args(args: argparse.Namespace) -> dict[str, Any]:
     return metrics
 
 
+def run_stage3_build_from_args(args: argparse.Namespace):
+    cfg = load_config(args.config)
+    set_global_seed(int(cfg.get("seed", 42)))
+    export_dir = args.output_dir if args.output_dir is not None else None
+    structures, audits = build_stage3_structures(cfg, export_dir=export_dir)
+
+    rows = [
+        {
+            "name": a.name,
+            "formula": a.formula,
+            "n_atoms": a.n_atoms,
+            "spacegroup": f"{a.spacegroup_symbol} (#{a.spacegroup_number})",
+            "min_dist_ang": f"{a.min_distance_ang:.3f}",
+            "min_width_ang": f"{a.min_box_width_ang:.3f}",
+            "vacuum_ang": f"{a.vacuum_gap_ang:.2f}" if a.vacuum_gap_ang is not None else "-",
+            "fixed_atoms": a.n_fixed_atoms,
+        }
+        for a in audits
+    ]
+    summary_df = pd.DataFrame(rows)
+    print("\n=== Stage 3.1 ASE Crystal Structures Summary ===", flush=True)
+    print(summary_df.to_string(index=False), flush=True)
+    if audits and audits[0].cif_path:
+        print(f"[Done] Exported {len(audits)} CIFs to: {Path(audits[0].cif_path).parent}", flush=True)
+    return structures, audits
+
+
+def _print_md_analysis_summary(analysis_summary: dict[str, Any]) -> None:
+    nve = analysis_summary.get("nve")
+    if nve:
+        print("\n=== Stage 3.2 NVE Energy Conservation Check ===", flush=True)
+        print(
+            f"System={nve['name']} ({nve['n_atoms']} atoms) | "
+            f"Mean T={nve['mean_temperature_K']:.2f} K | "
+            f"Drift={nve['drift_meV_per_atom_ps']:+.4f} meV/atom/ps | "
+            f"Std(Etot)/Std(Ep)={nve['energy_fluct_ratio']:.4f} | "
+            f"Time={nve['elapsed_s']:.1f}s",
+            flush=True,
+        )
+
+    nvt_rows = analysis_summary.get("nvt_analysis", [])
+    if nvt_rows:
+        df_nvt = pd.DataFrame(
+            [
+                {
+                    "name": r["name"],
+                    "T_target_K": r["target_temperature_K"],
+                    "rdf_peak_r_ang": r["rdf_first_peak_r_ang"],
+                    "rdf_peak_g": r["rdf_first_peak_g"],
+                    "species": r["msd_species"],
+                    "max_msd_ang2": r["max_msd_ang2"],
+                    "D_cm2_s": f"{r['D_cm2_s']:.3e}",
+                    "fit_r2": r["msd_fit_r2"],
+                }
+                for r in nvt_rows
+            ]
+        )
+        print("\n=== Stage 3.2 NVT RDF & Unwrapped MSD Summary ===", flush=True)
+        print(df_nvt.to_string(index=False), flush=True)
+
+    figs = analysis_summary.get("figures", {})
+    if figs:
+        print("[Figures]", flush=True)
+        for k, v in figs.items():
+            print(f"  - {k}: {v}", flush=True)
+
+
+def run_stage3_relax_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = load_config(args.config)
+    set_global_seed(int(cfg.get("seed", 42)))
+    if getattr(args, "model", None) is not None:
+        cfg.setdefault("mace", {})["model"] = args.model
+    if getattr(args, "fmax", None) is not None:
+        cfg.setdefault("relaxation", {})["fmax"] = float(args.fmax)
+    if getattr(args, "optimizer", None) is not None:
+        cfg.setdefault("relaxation", {})["optimizer"] = str(args.optimizer)
+
+    summary = run_stage3_relaxation(cfg, output_dir=args.output_dir)
+    rows = [summary["cu_bulk"], summary["cu_vacancy"]]
+    if "li3ocl_schottky" in summary:
+        rows.append(summary["li3ocl_schottky"])
+    df_rel = pd.DataFrame(
+        [
+            {
+                "name": r["name"],
+                "n_atoms": r["n_atoms"],
+                "converged": r["converged"],
+                "steps": r["steps"],
+                "init_fmax": r["initial_fmax_eV_ang"],
+                "final_fmax": r["final_fmax_eV_ang"],
+                "E_final_eV": r["final_energy_eV"],
+                "time_s": r["elapsed_s"],
+            }
+            for r in rows
+        ]
+    )
+    print("\n=== Stage 3.2 MACE-MP Relaxation Summary ===", flush=True)
+    print(df_rel.to_string(index=False), flush=True)
+    vac = summary["cu_vacancy_metrics"]
+    print(
+        f"[Cu Vacancy] a_init={vac['a_init_ang']:.4f} A -> a_eq={vac['a_eq_ang']:.4f} A | "
+        f"E_vac(unrelaxed)={vac['e_vac_unrelaxed_eV']:.4f} eV | "
+        f"E_vac(relaxed)={vac['e_vac_relaxed_eV']:.4f} eV | "
+        f"relax_gain={vac['relaxation_gain_eV']:+.4f} eV",
+        flush=True,
+    )
+    return summary
+
+
+def run_stage3_md_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = load_config(args.config)
+    set_global_seed(int(cfg.get("seed", 42)))
+    if getattr(args, "analyze_only", False):
+        analysis_summary = analyze_stage3_md(cfg, md_dir=args.output_dir)
+        _print_md_analysis_summary(analysis_summary)
+        return {"analysis": analysis_summary}
+
+    result = run_stage3_md(cfg, output_dir=args.output_dir)
+    _print_md_analysis_summary(result["analysis"])
+    return result
+
+
+def run_stage3_finetune_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = load_config(args.config)
+    set_global_seed(int(cfg.get("seed", 42)))
+    if getattr(args, "epochs", None) is not None:
+        cfg.setdefault("finetune", {}).setdefault("training", {})["max_num_epochs"] = int(args.epochs)
+
+    summary = run_stage3_finetune(cfg, output_dir=args.output_dir)
+    before = summary["before_valid_eval"]
+    after = summary["after_valid_eval"]
+    comp_df = pd.DataFrame(
+        [
+            {
+                "stage": f"Zero-shot ({summary['foundation_model']})",
+                "force_rmse_meV_A": before["force_rmse_meV_ang"],
+                "force_mae_meV_A": before["force_mae_meV_ang"],
+                "force_r2": before["force_r2"],
+                "shifted_E_rmse_meV_atom": before["energy_shifted_rmse_meV_atom"],
+            },
+            {
+                "stage": "Fine-tuned (.model)",
+                "force_rmse_meV_A": after["force_rmse_meV_ang"],
+                "force_mae_meV_A": after["force_mae_meV_ang"],
+                "force_r2": after["force_r2"],
+                "shifted_E_rmse_meV_atom": after["energy_shifted_rmse_meV_atom"],
+            },
+        ]
+    )
+    print("\n=== Stage 3.3 Toy uMLIP Fine-Tuning Validation Summary ===", flush=True)
+    print(comp_df.to_string(index=False), flush=True)
+    print(
+        f"[Result] Force RMSE reduction: {summary['force_rmse_reduction_pct']:.2f}% | "
+        f"Train time: {summary['train_elapsed_s']:.1f}s | Model: {summary['finetuned_model_path']}",
+        flush=True,
+    )
+    smoke = summary.get("ase_smoke_test")
+    if smoke:
+        rel = smoke["relax"]
+        nve = smoke["nve"]
+        print(
+            f"[ASE Drop-In] Relax converged={rel['converged']} ({rel['steps']} steps, fmax={rel['final_fmax_eV_ang']:.4f}) | "
+            f"NVE drift={nve['drift_meV_per_atom_ps']:+.4f} meV/atom/ps",
+            flush=True,
+        )
+    print(f"[Figure] {summary['figure_path']}", flush=True)
+    return summary
+
+
 def _build_parser(include_bo_flags: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/stage1_leakage_bo.yaml", help="Path to YAML config.")
@@ -277,6 +454,39 @@ def _build_stage2_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_stage3_build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage3_simulation.yaml", help="Path to Stage 3 YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Override CIF export directory.")
+    return parser
+
+
+def _build_stage3_relax_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage3_simulation.yaml", help="Path to Stage 3 YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Override relaxation output directory.")
+    parser.add_argument("--model", default=None, help="Override MACE model key or local .model path.")
+    parser.add_argument("--fmax", type=float, default=None, help="Override force convergence threshold (eV/A).")
+    parser.add_argument("--optimizer", choices=["BFGS", "FIRE"], default=None, help="Override optimizer.")
+    return parser
+
+
+def _build_stage3_md_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage3_simulation.yaml", help="Path to Stage 3 YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Override MD output directory.")
+    parser.add_argument("--analyze-only", action="store_true", help="Skip MD and analyze existing trajectories.")
+    return parser
+
+
+def _build_stage3_finetune_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage3_finetune.yaml", help="Path to Stage 3.3 YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Override fine-tuning output directory.")
+    parser.add_argument("--epochs", type=int, default=None, help="Override max_num_epochs.")
+    return parser
+
+
 def leakage_entry() -> None:
     args = _build_parser(include_bo_flags=False).parse_args()
     run_leakage_from_args(args)
@@ -296,3 +506,23 @@ def stage1_entry() -> None:
 def stage2_entry() -> None:
     args = _build_stage2_parser().parse_args()
     run_stage2_from_args(args)
+
+
+def stage3_build_entry() -> None:
+    args = _build_stage3_build_parser().parse_args()
+    run_stage3_build_from_args(args)
+
+
+def stage3_relax_entry() -> None:
+    args = _build_stage3_relax_parser().parse_args()
+    run_stage3_relax_from_args(args)
+
+
+def stage3_md_entry() -> None:
+    args = _build_stage3_md_parser().parse_args()
+    run_stage3_md_from_args(args)
+
+
+def stage3_finetune_entry() -> None:
+    args = _build_stage3_finetune_parser().parse_args()
+    run_stage3_finetune_from_args(args)

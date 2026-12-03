@@ -25,6 +25,7 @@ dependencies = [
     "pymatgen",
     "matminer",
     "mp-api",
+    "ase",
 ]
 
 [project.optional-dependencies]
@@ -35,6 +36,10 @@ mse-leakage = "mse_ml.cli:leakage_entry"
 mse-bo = "mse_ml.cli:bo_entry"
 mse-stage1 = "mse_ml.cli:stage1_entry"
 mse-stage2 = "mse_ml.cli:stage2_entry"
+mse-stage3-build = "mse_ml.cli:stage3_build_entry"
+mse-stage3-relax = "mse_ml.cli:stage3_relax_entry"
+mse-stage3-md = "mse_ml.cli:stage3_md_entry"
+mse-stage3-finetune = "mse_ml.cli:stage3_finetune_entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

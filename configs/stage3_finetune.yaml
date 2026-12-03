@@ -1,0 +1,40 @@
+seed: 42
+device: "auto"
+dtype: "float32"
+
+finetune:
+  output_dir: "outputs/stage3/finetune"
+  experiment_name: "cu_emt_ft"
+  foundation_model: "small"      # MACE-MP-0 small pretrained foundation weights
+  energy_key: "REF_energy"
+  forces_key: "REF_forces"
+
+  dataset:
+    element: "Cu"
+    a: 3.615
+    supercell: [2, 2, 2]         # 32 atoms per frame -> fast local fine-tuning on RTX 5080
+    n_train: 36
+    n_valid: 12
+    rattle_stdev_range: [0.03, 0.12]   # Angstrom thermal displacements
+    strain_range: [-0.025, 0.025]      # isotropic lattice strain (-2.5% to +2.5%)
+    reference_potential: "EMT"         # conservative proxy for target DFT level (e.g. r2SCAN)
+
+  training:
+    max_num_epochs: 40
+    batch_size: 4
+    valid_batch_size: 4
+    lr: 0.002
+    energy_weight: 10.0
+    forces_weight: 100.0
+    ema: true
+    ema_decay: 0.99
+    e0s: "average"
+    eval_interval: 1
+
+  ase_smoke_test:
+    enabled: true
+    relax_fmax: 0.02
+    relax_max_steps: 60
+    nve_steps: 200
+    nve_log_interval: 10
+    nve_init_temp_K: 400.0

@@ -1,0 +1,75 @@
+seed: 42
+device: "auto"
+dtype: "float32"
+output_dir: "outputs/stage3"
+
+structures:
+  export_dir: "outputs/stage3/structures"
+  min_interatomic_distance: 1.5
+  cutoff_reference: 6.0
+  cu_bulk:
+    element: "Cu"
+    crystalstructure: "fcc"
+    a: 3.615
+    cubic: true
+    supercell: [3, 3, 3]
+  cu_vacancy:
+    remove_strategy: "center"
+  cu_substitutional:
+    dopant: "Ni"
+    replace_strategy: "center"
+  cu_111_slab:
+    element: "Cu"
+    a: 3.615
+    size: [3, 3, 5]
+    total_vacuum: 15.0
+    fix_bottom_layers: 2
+  li3ocl_bulk:
+    a: 3.91
+    supercell: [3, 3, 3]
+  li3ocl_schottky:
+    enabled: true
+    n_pairs: 2
+
+mace:
+  model: "small"          # MACE-MP foundation model key ("small", "medium", "medium-mpa-0") or local .model path
+  dispersion: false
+
+relaxation:
+  output_dir: "outputs/stage3/relax"
+  optimizer: "BFGS"       # "BFGS" or "FIRE"
+  fmax: 0.02              # eV/Angstrom
+  max_steps: 200
+  relax_bulk_cell: true   # FrechetCellFilter cell+atom relaxation for Cu bulk before carving vacancy
+  relax_li3ocl_for_md: true
+  li3ocl_fmax: 0.05
+  li3ocl_max_steps: 150
+
+md:
+  output_dir: "outputs/stage3/md"
+  nve:
+    system: "cu_bulk"
+    dtype: "float32"      # switch to "float64" for machine-precision NVE check
+    init_temperature_K: 600.0   # 2x target (~300 K after equipartition from relaxed 0 K lattice)
+    timestep_fs: 1.0
+    steps: 2000           # 2.0 ps
+    log_interval: 10
+  nvt:
+    system: "li3ocl_schottky"   # "li3ocl_schottky", "cu_bulk", or "cu_vacancy"
+    dtype: "float32"
+    thermostat: "nose_hoover"   # "nose_hoover" (deterministic, preserves transport) or "langevin"
+    tdamp_fs: 100.0             # NoseHooverChainNVT damping time
+    friction_per_fs: 0.01       # used only when thermostat == "langevin"
+    temperatures_K: [300.0, 800.0]
+    timestep_fs: 1.0
+    steps: 6000           # 6.0 ps (within 5-20 ps target; fast on RTX 5080)
+    log_interval: 10      # save 1 frame every 10 steps -> 601 frames in .extxyz
+
+analysis:
+  equilibration_ps: 1.0
+  rdf_rmax_ang: 5.0
+  rdf_nbins: 150
+  msd_species: "Li"       # null / "" for all atoms; auto-fallback to all atoms if species absent
+  msd_max_lag_frac: 0.5
+  msd_fit_start_frac: 0.2
+  msd_fit_end_frac: 0.8
