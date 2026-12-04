@@ -1,4 +1,4 @@
-# Ml-for-MSE-exercise (`mse-ml` v0.3.0)
+# ML-for-MSE-exercise (`mse-ml` v0.3.0)
 
 端到端 **AI + MSE（计算材料 / 机器学习）工程化科研工作台**，覆盖从**防数据泄露表格建模与贝叶斯优化（Stage 1）**、**手写 PyTorch 训练闭环与三维周期性晶体图网络（Stage 2）**，到 **ASE 晶体建模 + 通用神经势 `MACE-MP` 弛豫与分子动力学 + uMLIP 微调 + Quantum ESPRESSO DFT 收敛验证（Stage 3）** 的完整闭环。
 
