@@ -40,6 +40,7 @@ mse-stage3-build = "mse_ml.cli:stage3_build_entry"
 mse-stage3-relax = "mse_ml.cli:stage3_relax_entry"
 mse-stage3-md = "mse_ml.cli:stage3_md_entry"
 mse-stage3-finetune = "mse_ml.cli:stage3_finetune_entry"
+mse-stage3-dft = "mse_ml.cli:stage3_dft_entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,4 +1,4 @@
-"""Stage 3 simulation package: ASE modeling, uMLIP relaxation/MD, analysis, and fine-tuning."""
+"""Stage 3 simulation package: ASE modeling, uMLIP relaxation/MD, analysis, fine-tuning, and DFT."""
 
 from .analysis import (
     analyze_stage3_md,
@@ -6,6 +6,15 @@ from .analysis import (
     compute_rdf,
     plot_stage3_md_analysis,
     unwrap_trajectory,
+)
+from .dft import (
+    compute_convergence_deltas,
+    ensure_pseudopotential,
+    parse_qe_pwo_metadata,
+    plot_dft_convergence,
+    resolve_pw_command,
+    run_single_qe_scf,
+    run_stage3_dft,
 )
 from .finetune import (
     build_mace_finetune_command,
@@ -48,9 +57,11 @@ __all__ = [
     "build_mace_calculator",
     "build_mace_finetune_command",
     "build_stage3_structures",
+    "compute_convergence_deltas",
     "compute_cu_vacancy_formation_energy",
     "compute_msd_and_diffusion",
     "compute_rdf",
+    "ensure_pseudopotential",
     "evaluate_calculator_on_extxyz",
     "export_cif",
     "generate_toy_reference_dataset",
@@ -58,11 +69,16 @@ __all__ = [
     "make_substitutional_defect",
     "make_vacancy_defect",
     "parse_mace_training_metrics",
+    "parse_qe_pwo_metadata",
+    "plot_dft_convergence",
     "plot_finetune_validation",
     "plot_stage3_md_analysis",
     "relax_structure",
+    "resolve_pw_command",
     "run_nve_md",
     "run_nvt_md",
+    "run_single_qe_scf",
+    "run_stage3_dft",
     "run_stage3_finetune",
     "run_stage3_md",
     "run_stage3_relaxation",

@@ -19,6 +19,7 @@ from mse_ml.graphs import CrystalGraphDataset
 from mse_ml.sim import (
     analyze_stage3_md,
     build_stage3_structures,
+    run_stage3_dft,
     run_stage3_finetune,
     run_stage3_md,
     run_stage3_relaxation,
@@ -430,6 +431,52 @@ def run_stage3_finetune_from_args(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
+def run_stage3_dft_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    cfg = load_config(args.config)
+    summary = run_stage3_dft(cfg, output_dir=args.output_dir)
+
+    df_ecut = pd.DataFrame(
+        [
+            {
+                "ecutwfc_ry": int(r["ecutwfc_ry"]),
+                "kpts": r["kpts"],
+                "E_per_atom_eV": r["energy_per_atom_eV"],
+                "dE_meV_atom": r["delta_e_meV_atom"],
+                "scf_iters": r["n_scf_iters"],
+                "converged": r["converged"],
+                "time_s": r["elapsed_s"],
+            }
+            for r in summary["ecutwfc_sweep"]
+        ]
+    )
+    df_kpts = pd.DataFrame(
+        [
+            {
+                "kpts": r["kpts"],
+                "ibz_kpts": r["n_ibz_kpts"],
+                "ecutwfc_ry": int(r["ecutwfc_ry"]),
+                "E_per_atom_eV": r["energy_per_atom_eV"],
+                "dE_meV_atom": r["delta_e_meV_atom"],
+                "scf_iters": r["n_scf_iters"],
+                "converged": r["converged"],
+                "time_s": r["elapsed_s"],
+            }
+            for r in summary["kpts_sweep"]
+        ]
+    )
+    print("\n=== Stage 3.4 QE DFT: Si Cutoff Energy Convergence ===", flush=True)
+    print(df_ecut.to_string(index=False), flush=True)
+    print("\n=== Stage 3.4 QE DFT: Si k-Point Mesh Convergence ===", flush=True)
+    print(df_kpts.to_string(index=False), flush=True)
+    print(
+        f"[Recommended <= {summary['convergence_threshold_meV_atom']} meV/atom] "
+        f"ecutwfc={summary['recommended_ecutwfc_ry']} Ry | kpts={summary['recommended_kpts']}",
+        flush=True,
+    )
+    print(f"[Figure] {summary['figure_path']}", flush=True)
+    return summary
+
+
 def _build_parser(include_bo_flags: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/stage1_leakage_bo.yaml", help="Path to YAML config.")
@@ -487,6 +534,13 @@ def _build_stage3_finetune_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_stage3_dft_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage3_dft.yaml", help="Path to Stage 3.4 DFT YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Override DFT output directory.")
+    return parser
+
+
 def leakage_entry() -> None:
     args = _build_parser(include_bo_flags=False).parse_args()
     run_leakage_from_args(args)
@@ -526,3 +580,8 @@ def stage3_md_entry() -> None:
 def stage3_finetune_entry() -> None:
     args = _build_stage3_finetune_parser().parse_args()
     run_stage3_finetune_from_args(args)
+
+
+def stage3_dft_entry() -> None:
+    args = _build_stage3_dft_parser().parse_args()
+    run_stage3_dft_from_args(args)
