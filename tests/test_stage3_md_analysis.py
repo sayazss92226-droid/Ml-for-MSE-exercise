@@ -1,4 +1,4 @@
-﻿"""Offline pytest suite for Stage 3.2: PBC unwrapping, MSD Einstein fit, EMT relax/MD, and plots."""
+"""Offline pytest suite for Stage 3.2: PBC unwrapping, MSD Einstein fit, EMT relax/MD, and plots."""
 
 from __future__ import annotations
 

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mse-ml"
-version = "0.2.0"
-description = "Anti-data-leakage verification, BoTorch BO, and 3D periodic crystal GNN workbench for AI + MSE."
+version = "0.3.0"
+description = "End-to-end AI + MSE engineering workbench: anti-leakage ML & BoTorch BO, 3D periodic crystal GNN (CGCNN), ASE + MACE-MP uMLIP relaxation/MD/fine-tuning, and QE DFT convergence."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+sim = ["mace-torch"]
 
 [project.scripts]
 mse-leakage = "mse_ml.cli:leakage_entry"

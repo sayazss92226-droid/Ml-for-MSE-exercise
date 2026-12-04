@@ -1,4 +1,4 @@
-﻿"""uMLIP (MACE-MP) calculator factory, BFGS/FIRE relaxation, and vacancy formation energy."""
+"""uMLIP (MACE-MP) calculator factory, BFGS/FIRE relaxation, and vacancy formation energy."""
 
 from __future__ import annotations
 

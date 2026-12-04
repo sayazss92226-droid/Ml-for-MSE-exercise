@@ -1,4 +1,4 @@
-﻿"""Stage 3.3: Toy uMLIP fine-tuning pipeline (.extxyz contract, mace_run_train, ASE drop-in)."""
+"""Stage 3.3: Toy uMLIP fine-tuning pipeline (.extxyz contract, mace_run_train, ASE drop-in)."""
 
 from __future__ import annotations
 

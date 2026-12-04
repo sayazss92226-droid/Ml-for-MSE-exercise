@@ -1,4 +1,4 @@
-﻿"""NVE energy-conservation and NVT molecular dynamics runners with .extxyz export."""
+"""NVE energy-conservation and NVT molecular dynamics runners with .extxyz export."""
 
 from __future__ import annotations
 

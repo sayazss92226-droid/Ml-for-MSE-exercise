@@ -1,4 +1,4 @@
-﻿"""MD trajectory post-processing: periodic unwrapping, RDF, MSD/diffusion fit, and plots."""
+"""MD trajectory post-processing: periodic unwrapping, RDF, MSD/diffusion fit, and plots."""
 
 from __future__ import annotations
 

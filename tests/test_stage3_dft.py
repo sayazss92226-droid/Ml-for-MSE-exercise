@@ -1,4 +1,4 @@
-﻿"""Offline pytest suite for Stage 3.4: QE pwo parser, convergence deltas, and DFT plotting."""
+"""Offline pytest suite for Stage 3.4: QE pwo parser, convergence deltas, and DFT plotting."""
 
 from __future__ import annotations
 
